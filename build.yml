@@ -1,0 +1,78 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble the project from the uploaded files
+        run: |
+          set -e
+          for f in settings.gradle.kts root.build.gradle.kts app.build.gradle.kts gradle.properties AndroidManifest.xml styles.xml MainActivity.kt Views.kt CaptureService.kt index.html; do
+            test -f "$f" || { echo "MISSING FILE IN REPO: $f"; exit 1; }
+          done
+          mkdir -p proj/app/src/main/java/com/sidekick/chess proj/app/src/main/assets proj/app/src/main/res/values
+          cp settings.gradle.kts proj/settings.gradle.kts
+          cp root.build.gradle.kts proj/build.gradle.kts
+          cp gradle.properties proj/gradle.properties
+          cp app.build.gradle.kts proj/app/build.gradle.kts
+          cp AndroidManifest.xml proj/app/src/main/AndroidManifest.xml
+          cp styles.xml proj/app/src/main/res/values/styles.xml
+          cp MainActivity.kt Views.kt CaptureService.kt proj/app/src/main/java/com/sidekick/chess/
+          cp index.html proj/app/src/main/assets/index.html
+          find proj -type f | sort
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Fetch the native Stockfish for Android
+        continue-on-error: true
+        working-directory: proj
+        run: |
+          mkdir -p sf app/src/main/jniLibs/arm64-v8a
+          TAG=$(gh release view -R official-stockfish/Stockfish --json tagName -q .tagName)
+          echo "Stockfish release: $TAG"
+          for pat in '*android*arm64*universal*' '*android*universal*' '*android*armv8-dotprod*' '*android*armv8*'; do
+            if gh release download "$TAG" -R official-stockfish/Stockfish -p "$pat" -D sf; then break; fi
+          done
+          ls -la sf
+          for f in sf/*; do
+            case "$f" in
+              *.tar.gz|*.tgz) tar -xzf "$f" -C sf ;;
+              *.tar) tar -xf "$f" -C sf ;;
+              *.zip) unzip -o "$f" -d sf ;;
+            esac
+          done
+          BIN=$(find sf -type f -name 'stockfish-android*' ! -name '*.tar*' ! -name '*.tgz' ! -name '*.zip' | head -1)
+          echo "Using binary: $BIN"
+          cp "$BIN" app/src/main/jniLibs/arm64-v8a/libstockfish.so
+          ls -la app/src/main/jniLibs/arm64-v8a/
+
+      - name: Fetch the WebAssembly Stockfish (fallback)
+        continue-on-error: true
+        run: |
+          cd "$RUNNER_TEMP"
+          npm pack stockfish@19.0.1 --silent
+          tar -xzf stockfish-19.0.1.tgz
+          find package -name 'stockfish-19-lite-single.*' -exec cp {} "$GITHUB_WORKSPACE/proj/app/src/main/assets/" \;
+          ls -la "$GITHUB_WORKSPACE/proj/app/src/main/assets/"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build debug APK
+        working-directory: proj
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ChessSidekick-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
+          
